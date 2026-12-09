@@ -156,17 +156,25 @@ async function prepare({ appBase, output, log }) {
     const content = changedData.find(entry => entry.name === "content")?.after;
     const newPdf = String(content?.workbooks?.pdfUrl || "").replace(/^\.\//, "");
     if (newPdf && newPdf !== currentPdf) files.push({ path: newPdf, source: join(work, newPdf), grund: "neue Fassung des Arbeitshefts" });
-    const knownIds = new Set(DATA_FILES.flatMap(name => videoIds(published[name])));
-    for (const id of changedData.flatMap(entry => videoIds(entry.after)).filter(id => !knownIds.has(id))) {
+    // Jedes Video der App braucht sein Bild auf dem Server – egal, ob der Abgleich es eingetragen hat
+    // oder es von Hand (z. B. eine AG-Folge) dazukam. Fehlende Bilder werden hier nachgeholt.
+    const changedIds = new Set(changedData.flatMap(entry => videoIds(entry.after)));
+    const allIds = [...new Set([...DATA_FILES.flatMap(name => videoIds(published[name])), ...changedIds])];
+    const missingIds = [];
+    for (let start = 0; start < allIds.length; start += 16) {
+      const batch = allIds.slice(start, start + 16);
+      const present = await Promise.all(batch.map(id => exists(new URL(`assets/vorschaubilder/${id}.jpg`, appBase))));
+      batch.forEach((id, index) => { if (!present[index]) missingIds.push(id); });
+    }
+    for (const id of missingIds) {
       const path = `assets/vorschaubilder/${id}.jpg`;
-      if (await exists(new URL(path, appBase))) continue;
       try {
         const image = join(work, "vorschaubild.jpg");
         const prepared = join(work, `${id}.jpg`);
         await writeFile(image, await fetchBuffer(`https://i.ytimg.com/vi/${id}/hqdefault.jpg`));
         // 480×360 mit Balken -> 480×270 wie die Karten (sips gibt es auf dem Mac).
         await run("sips", ["--cropToHeightWidth", "270", "480", "-s", "format", "jpeg", "-s", "formatOptions", "70", image, "--out", prepared]).catch(() => copyFile(image, prepared));
-        files.push({ path, source: prepared, grund: "Vorschaubild zu einem neuen Video" });
+        files.push({ path, source: prepared, grund: changedIds.has(id) && !DATA_FILES.some(name => videoIds(published[name]).includes(id)) ? "Vorschaubild zu einem neuen Video" : "Vorschaubild fehlte auf dem Server" });
       } catch (error) {
         report.hinweise.push(`Vorschaubild ${id}: nicht geladen (${error.message}); die App zeigt bis dahin das Platzhalterbild.`);
       }
